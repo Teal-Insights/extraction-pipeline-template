@@ -69,3 +69,6 @@ line-ending = "lf"
 # Golden Markdown fixtures embed exact Python dumps; Ruff 0.16 formats fenced
 # code blocks by default and would churn those expected strings.
 exclude = ["tests/fixtures/**/*.md"]
+
+[tool.uv]
+constraint-dependencies = ["certifi>=2026.10.19"]
