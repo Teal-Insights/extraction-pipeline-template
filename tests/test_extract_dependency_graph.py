@@ -42,6 +42,100 @@ def test_count_provenance_edges_on_synthetic_graph(synthetic_graph) -> None:
     assert count_provenance_edges(synthetic_graph) >= 0
 
 
+def _compact_range_graph():
+    from excel_grapher.grapher import (
+        DependencyCause,
+        DependencyGraph,
+        EdgeProvenance,
+        Node,
+    )
+
+    graph = DependencyGraph()
+    graph.add_node(
+        Node(
+            sheet="Out",
+            column="A",
+            row=1,
+            formula="=SUM(Data!A1:A5)+In!B1",
+            normalized_formula="=SUM(Data!A1:A5)+In!B1",
+            value=16,
+            is_leaf=False,
+            metadata={},
+        )
+    )
+    graph.add_node(
+        Node(
+            sheet="In",
+            column="B",
+            row=1,
+            formula=None,
+            normalized_formula=None,
+            value=1,
+            is_leaf=True,
+            metadata={},
+        )
+    )
+    for row in range(1, 6):
+        graph.add_node(
+            Node(
+                sheet="Data",
+                column="A",
+                row=row,
+                formula=None,
+                normalized_formula=None,
+                value=row,
+                is_leaf=True,
+                metadata={},
+            )
+        )
+    graph.add_edge(
+        "Out!A1",
+        "In!B1",
+        provenance=EdgeProvenance(DependencyCause.direct_ref),
+    )
+    graph.add_range_edge(
+        "Out!A1",
+        "Data!A1:A5",
+        provenance=EdgeProvenance(DependencyCause.static_range),
+    )
+    return graph
+
+
+def test_graph_edge_count_and_provenance_avoid_get_dependencies(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from src.extraction_pipeline import _graph_edge_count
+
+    graph = _compact_range_graph()
+
+    def _forbid_get_dependencies(*_args: object, **_kwargs: object) -> object:
+        raise AssertionError(
+            "get_dependencies must not be called on compact-range graph"
+        )
+
+    monkeypatch.setattr(graph, "get_dependencies", _forbid_get_dependencies)
+
+    assert _graph_edge_count(graph) == 2
+    assert count_provenance_edges(graph) == 2
+
+
+def test_build_dependency_graph_forwards_max_edges(
+    synthetic_pipeline_config_fixture,
+) -> None:
+    from src.extraction_pipeline import build_dependency_graph
+
+    config = replace(synthetic_pipeline_config_fixture, max_edges=432_100)
+    with patch("src.extraction_pipeline.get_or_build_dependency_graph") as build:
+        build.return_value.graph = _compact_range_graph()
+        build.return_value.cache_key = "test-key"
+        build.return_value.cache_hit = False
+        build.return_value.elapsed_seconds = 0.0
+        build_dependency_graph(config, no_cache=True)
+
+    build.assert_called_once()
+    assert build.call_args.kwargs["max_edges"] == 432_100
+
+
 def test_extract_dependency_graph_writes_artifacts(
     synthetic_pipeline_config_fixture,
     tmp_path: Path,

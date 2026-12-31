@@ -411,6 +411,61 @@ def test_get_or_build_dependency_graph_forwards_blank_ranges(
     assert create.call_args.kwargs["blank_ranges"] == blank_ranges
 
 
+def test_get_or_build_dependency_graph_forwards_max_edges(
+    synthetic_config,
+    graph_cache_dir: Path,
+) -> None:
+    from excel_grapher.grapher import DEFAULT_MAX_EDGES
+
+    fake_graph = MagicMock()
+    clear_process_dependency_graph_cache(cache_dir=graph_cache_dir)
+    for configured, expected in (
+        (DEFAULT_MAX_EDGES, DEFAULT_MAX_EDGES),
+        (123_456, 123_456),
+        (None, None),
+    ):
+        with (
+            patch(
+                "src.graph_cache.create_dependency_graph", return_value=fake_graph
+            ) as create,
+            patch("src.graph_cache.save_dependency_graph"),
+        ):
+            get_or_build_dependency_graph(
+                workbook_path=synthetic_config.workbook_path,
+                targets=synthetic_config.targets,
+                constraints=synthetic_config.constraints,
+                dynamic_refs=DynamicRefConfig.from_constraints(
+                    synthetic_config.constraints
+                ),
+                max_edges=configured,
+                cache_dir=graph_cache_dir,
+                no_cache=True,
+            )
+        create.assert_called_once()
+        assert create.call_args.kwargs["max_edges"] == expected
+
+
+def test_load_pipeline_dependency_graph_forwards_max_edges(
+    synthetic_config,
+    graph_cache_dir: Path,
+) -> None:
+    from src.graph_cache import load_pipeline_dependency_graph
+
+    fake_graph = MagicMock()
+    fake_graph.__len__.return_value = 1
+    config = replace(synthetic_config, max_edges=777_777)
+    clear_process_dependency_graph_cache(cache_dir=graph_cache_dir)
+    with (
+        patch(
+            "src.graph_cache.create_dependency_graph", return_value=fake_graph
+        ) as create,
+        patch("src.graph_cache.save_dependency_graph"),
+    ):
+        load_pipeline_dependency_graph(config, cache_dir=graph_cache_dir)
+    create.assert_called_once()
+    assert create.call_args.kwargs["max_edges"] == 777_777
+
+
 def test_dependency_graph_cache_key_changes_when_workbook_changes(
     synthetic_config,
     tmp_path: Path,

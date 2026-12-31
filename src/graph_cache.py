@@ -13,6 +13,7 @@ from importlib.metadata import version
 from pathlib import Path
 
 from excel_grapher.grapher import (
+    DEFAULT_MAX_EDGES,
     DependencyGraph,
     DynamicRefConfig,
     create_dependency_graph,
@@ -241,6 +242,7 @@ def get_or_build_dependency_graph(
     load_values: bool = True,
     capture_dependency_provenance: bool = True,
     blank_ranges: Sequence[str] = (),
+    max_edges: int | None = DEFAULT_MAX_EDGES,
     cache_dir: Path | None = None,
     no_cache: bool = False,
     force_rebuild: bool = False,
@@ -300,6 +302,7 @@ def get_or_build_dependency_graph(
             dynamic_refs=dynamic_refs,
             capture_dependency_provenance=capture_dependency_provenance,
             blank_ranges=blank_ranges,
+            max_edges=max_edges,
         )
     else:
         graph = build()
@@ -503,6 +506,7 @@ def load_pipeline_dependency_graph(
         load_values=True,
         capture_dependency_provenance=True,
         blank_ranges=config.blank_ranges,
+        max_edges=config.max_edges,
         cache_dir=resolved_cache_dir,
     )
     print(f"Built graph key={result.cache_key[:12]} ({len(result.graph)} nodes)")

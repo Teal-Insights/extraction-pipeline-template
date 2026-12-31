@@ -15,7 +15,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Literal
 
-from excel_grapher.core.address_keys import normalize_key
+from excel_grapher.core.address_keys import RangeKey, normalize_key
 from excel_grapher.grapher.dependency_provenance import DependencyCause
 from excel_grapher.grapher.graph import DependencyGraph
 from excel_grapher.grapher.node import NodeKey
@@ -260,10 +260,70 @@ def case_difficulty_score(
     graph: DependencyGraph, parent_key: str
 ) -> tuple[int, int, int]:
     normalized = normalize_key(parent_key)
+    parent_sheet = _sheet_name(normalized)
+    direct_deps = graph.get_direct_dependencies(normalized)
+    range_deps = graph.get_range_dependencies(normalized)
+    if not range_deps:
+        dynamic_or_guarded = 0
+        cross_sheet: set[str] = set()
+        for dependency in direct_deps:
+            edge = graph.get_direct_edge_attrs(normalized, dependency)
+            if edge.guard is not None:
+                dynamic_or_guarded += 1
+            provenance = edge.provenance
+            if (
+                provenance is not None
+                and provenance.causes & _DYNAMIC_DEPENDENCY_CAUSES
+            ):
+                dynamic_or_guarded += 1
+            dep_sheet = _sheet_name(dependency)
+            if dep_sheet != parent_sheet:
+                cross_sheet.add(dep_sheet)
+        return (len(direct_deps), dynamic_or_guarded, len(cross_sheet))
+
+    seen: set[NodeKey] = set(direct_deps)
+    range_member_sets: list[tuple[RangeKey, frozenset[NodeKey]]] = []
+    disjoint = True
+    for rk in range_deps:
+        members = graph.range_members(rk)
+        if not seen.isdisjoint(members):
+            disjoint = False
+            break
+        seen.update(members)
+        range_member_sets.append((rk, members))
+
+    if disjoint:
+        dynamic_or_guarded = 0
+        cross_sheet = set()
+        for dependency in direct_deps:
+            edge = graph.get_direct_edge_attrs(normalized, dependency)
+            if edge.guard is not None:
+                dynamic_or_guarded += 1
+            provenance = edge.provenance
+            if (
+                provenance is not None
+                and provenance.causes & _DYNAMIC_DEPENDENCY_CAUSES
+            ):
+                dynamic_or_guarded += 1
+            dep_sheet = _sheet_name(dependency)
+            if dep_sheet != parent_sheet:
+                cross_sheet.add(dep_sheet)
+        for rk, members in range_member_sets:
+            if not members:
+                continue
+            edge = graph.get_range_edge_attrs(normalized, rk)
+            per_member = int(edge.guard is not None) + int(
+                edge.provenance is not None
+                and bool(edge.provenance.causes & _DYNAMIC_DEPENDENCY_CAUSES)
+            )
+            dynamic_or_guarded += len(members) * per_member
+            if rk.sheet and rk.sheet != parent_sheet:
+                cross_sheet.add(rk.sheet)
+        return (len(seen), dynamic_or_guarded, len(cross_sheet))
+
     dependencies = list(graph.get_dependencies(normalized))
     dynamic_or_guarded = 0
     cross_sheet = set()
-    parent_sheet = _sheet_name(normalized)
     for dependency in dependencies:
         edge = graph.get_edge_attrs(normalized, dependency)
         if edge.guard is not None:
@@ -287,11 +347,32 @@ def discover_audit_case_candidates(
     truncated evidence forces an ``inconclusive`` verdict.
     """
     child_limit = max_children if max_children is not None else DEFAULT_MAX_CHILDREN
+    range_member_counts: dict[RangeKey, int] = {}
     candidates: list[GraphAuditCase] = []
     for parent_key in graph.formula_keys():
-        dependency_count = len(graph.get_dependencies(parent_key))
-        if dependency_count > child_limit:
+        direct_count = len(graph.get_direct_dependencies(parent_key))
+        if direct_count > child_limit:
             continue
+        range_deps = graph.get_range_dependencies(parent_key)
+        if range_deps:
+            total_upper = direct_count
+            too_wide = False
+            for rk in range_deps:
+                member_count = range_member_counts.get(rk)
+                if member_count is None:
+                    member_count = len(graph.range_members(rk))
+                    range_member_counts[rk] = member_count
+                if member_count > child_limit:
+                    too_wide = True
+                    break
+                total_upper += member_count
+            if too_wide:
+                continue
+            if (
+                total_upper > child_limit
+                and len(graph.get_dependencies(parent_key)) > child_limit
+            ):
+                continue
         candidates.append(
             GraphAuditCase(
                 parent_key=parent_key,

@@ -206,3 +206,39 @@ def test_dist_project_metadata_repository_slug_without_repo() -> None:
         metadata, repository_url="https://gitlab.com/example-org/forecast-kit"
     )
     assert non_github.repository_slug() is None
+
+
+def test_load_pipeline_config_defaults_max_edges_when_absent(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from excel_grapher.grapher import DEFAULT_MAX_EDGES
+
+    import workbook_config
+
+    monkeypatch.delattr(workbook_config, "MAX_EDGES", raising=False)
+    config = load_pipeline_config()
+    assert config.max_edges == DEFAULT_MAX_EDGES
+
+
+def test_load_pipeline_config_reads_custom_and_none_max_edges(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import workbook_config
+
+    monkeypatch.setattr(workbook_config, "MAX_EDGES", 250_000, raising=False)
+    assert load_pipeline_config().max_edges == 250_000
+
+    monkeypatch.setattr(workbook_config, "MAX_EDGES", None, raising=False)
+    assert load_pipeline_config().max_edges is None
+
+
+@pytest.mark.parametrize("bad_value", [True, False, "5000000", 0, -10])
+def test_load_pipeline_config_rejects_invalid_max_edges(
+    monkeypatch: pytest.MonkeyPatch,
+    bad_value: object,
+) -> None:
+    import workbook_config
+
+    monkeypatch.setattr(workbook_config, "MAX_EDGES", bad_value, raising=False)
+    with pytest.raises((TypeError, ValueError), match="MAX_EDGES"):
+        load_pipeline_config()

@@ -102,6 +102,7 @@ def regenerate_graph_cache(
             load_values=True,
             capture_dependency_provenance=True,
             blank_ranges=config.blank_ranges,
+            max_edges=config.max_edges,
             cache_dir=COMMITTED_GRAPH_CACHE_DIR,
             force_rebuild=force,
         )

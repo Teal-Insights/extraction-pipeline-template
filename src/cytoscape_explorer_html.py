@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from typing import Literal
 
-LayoutMode = Literal["graphviz_preset", "structure_only"]
+LayoutMode = Literal["graphviz_preset", "structure_only", "sheet_quotient"]
 
 _GRAPHVIZ_CELL_STYLE = """
           {{
@@ -68,28 +68,39 @@ def build_cytoscape_explorer_html(
 ) -> str:
     """Return the interactive Cytoscape explorer HTML for one layout mode."""
     is_preset = layout_mode == "graphviz_preset"
-    title = (
-        "Dependency Graph (Graphviz preset + Cytoscape)"
-        if is_preset
-        else "Dependency Graph (structure only)"
-    )
-    notice_html = (
-        ""
-        if is_preset
-        else """
+    is_sheet_quotient = layout_mode == "sheet_quotient"
+    if is_preset:
+        title = "Dependency Graph (Graphviz preset + Cytoscape)"
+        notice_html = ""
+        footer_note = (
+            "Layout comes from Graphviz (<code>dot -Tjson</code>) and renders with "
+            "Cytoscape preset layout. Dashed edges are guarded dependencies."
+        )
+    elif is_sheet_quotient:
+        title = "Dependency Graph (sheet quotient)"
+        notice_html = """
+    <div class="notice">
+      Sheet quotient mode: this graph exceeds the configured browser cell/edge
+      rendering thresholds, so the explorer displays worksheet-to-worksheet
+      dependencies instead of individual cells. See
+      <code>graph-topology.json</code> and <code>dependencies.dot</code>.
+    </div>"""
+        footer_note = (
+            "Sheet-quotient mode summarizes worksheet-to-worksheet dependencies "
+            "with logical edge counts. Dashed edges include guarded dependencies."
+        )
+    else:
+        title = "Dependency Graph (structure only)"
+        notice_html = """
     <div class="notice">
       Graphviz layout skipped because this graph exceeds the configured node/edge
       thresholds. The explorer uses a client-side layout instead of Graphviz preset
       coordinates. See <code>graph-topology.json</code> and <code>dependencies.dot</code>.
     </div>"""
-    )
-    footer_note = (
-        "Layout comes from Graphviz (<code>dot -Tjson</code>) and renders with "
-        "Cytoscape preset layout. Dashed edges are guarded dependencies."
-        if is_preset
-        else "Structure-only mode clusters cells by worksheet and lays them out in "
-        "the browser. Dashed edges are guarded dependencies."
-    )
+        footer_note = (
+            "Structure-only mode clusters cells by worksheet and lays them out in "
+            "the browser. Dashed edges are guarded dependencies."
+        )
     cell_style_block = _GRAPHVIZ_CELL_STYLE if is_preset else _STRUCTURE_CELL_STYLE
     layout_block = _GRAPHVIZ_LAYOUT if is_preset else _STRUCTURE_LAYOUT
 
@@ -233,6 +244,36 @@ def build_cytoscape_explorer_html(
             }}
           }},{cell_style_block}
           {{
+            selector: 'node[type = "range"]',
+            style: {{
+              'background-color': '#F3E5AB',
+              'border-width': 1.2,
+              'border-style': 'dashed',
+              'border-color': '#8A6D3B',
+              'font-size': 9,
+              'text-wrap': 'wrap',
+              'text-max-width': 220,
+              'width': 'label',
+              'height': 'label',
+              'padding': '8px',
+            }}
+          }},
+          {{
+            selector: 'node[type = "sheet"]',
+            style: {{
+              'background-color': '#DCE8FF',
+              'border-width': 1.5,
+              'border-color': '#4A76C2',
+              'font-size': 11,
+              'font-weight': 600,
+              'text-wrap': 'wrap',
+              'text-max-width': 240,
+              'width': 'label',
+              'height': 'label',
+              'padding': '12px',
+            }}
+          }},
+          {{
             selector: 'node[role = "target"]',
             style: {{ 'background-color': '#FFB347' }}
           }},
@@ -291,8 +332,13 @@ def build_cytoscape_explorer_html(
       }});
 
       const summary = document.getElementById('summary');
-      summary.textContent =
-        `${{graph.meta.node_count}} cells · ${{graph.meta.edge_count}} edges · ${{graph.meta.sheets.length}} sheets`;
+      if (graph.meta.layout === 'sheet_quotient') {{
+        summary.textContent =
+          `${{graph.meta.sheet_node_count}} sheets · ${{graph.meta.edge_count}} sheet edges (${{graph.meta.node_count}} cells · ${{graph.meta.stored_edge_count}} stored edges)`;
+      }} else {{
+        summary.textContent =
+          `${{graph.meta.node_count}} cells · ${{graph.meta.edge_count}} edges · ${{graph.meta.sheets.length}} sheets`;
+      }}
 
       const sheetFilter = document.getElementById('sheetFilter');
       for (const sheet of graph.meta.sheets || []) {{
@@ -309,7 +355,7 @@ def build_cytoscape_explorer_html(
         cy.elements().removeClass('hidden');
 
         if (selectedSheet !== '__all__') {{
-          cy.nodes('[type = "cell"]').forEach((node) => {{
+          cy.nodes('[type = "cell"], [type = "range"], [type = "sheet"]').forEach((node) => {{
             if (node.data('sheet') !== selectedSheet) {{
               node.addClass('hidden');
             }}
@@ -325,7 +371,7 @@ def build_cytoscape_explorer_html(
         }}
 
         if (query) {{
-          cy.nodes('[type = "cell"]').forEach((node) => {{
+          cy.nodes('[type = "cell"], [type = "range"], [type = "sheet"]').forEach((node) => {{
             const hay = `${{node.data('label')}} ${{node.data('formula') || ''}}`.toLowerCase();
             if (!hay.includes(query)) {{
               node.addClass('hidden');

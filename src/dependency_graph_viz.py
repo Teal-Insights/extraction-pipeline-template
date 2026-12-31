@@ -10,16 +10,17 @@ from collections.abc import Iterable, Mapping
 from collections.abc import Set as AbstractSet
 from contextlib import nullcontext
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Literal, cast
 
 if TYPE_CHECKING:
     from src.pipeline_monitor import StageTimer
 
+from excel_grapher.grapher import GraphReadView, SheetGraph, to_sheet_graph
 from excel_grapher.grapher.export import to_graphviz
 from excel_grapher.grapher.graph import DependencyGraph
 from excel_grapher.grapher.node import NodeKey
 
-from src.cytoscape_explorer_html import build_cytoscape_explorer_html
+from src.cytoscape_explorer_html import LayoutMode, build_cytoscape_explorer_html
 from src.env_utils import env_int
 from src.internal_bindings import InternalBindingIndex, internal_binding_for_address
 
@@ -32,7 +33,8 @@ DEFAULT_DOT_FILENAME = "dependencies.dot"
 DEFAULT_TOPOLOGY_FILENAME = "graph-topology.json"
 DEFAULT_GRAPHVIZ_NODE_LIMIT = 10_000
 DEFAULT_GRAPHVIZ_EDGE_LIMIT = 50_000
-LayoutMode = Literal["graphviz_preset", "structure_only"]
+DEFAULT_CYTOSCAPE_NODE_LIMIT = 50_000
+DEFAULT_CYTOSCAPE_EDGE_LIMIT = 200_000
 GraphvizLayoutSetting = Literal["auto", "always", "never"]
 
 
@@ -43,24 +45,30 @@ def _graphviz_layout_setting() -> GraphvizLayoutSetting:
     return raw
 
 
-def graph_topology_metrics(graph: DependencyGraph) -> dict[str, Any]:
+def graph_topology_metrics(
+    graph: DependencyGraph,
+    *,
+    sheet_graph: SheetGraph | None = None,
+) -> dict[str, Any]:
     """Return node/edge counts with a per-worksheet breakdown."""
-    sheet_nodes: dict[str, int] = {}
+    quotient = (
+        sheet_graph
+        if sheet_graph is not None
+        else to_sheet_graph(cast(GraphReadView, graph), include_self_loops=True)
+    )
+    sheet_nodes = {node.name: node.cell_count for node in quotient.nodes}
     sheet_edges: dict[str, int] = {}
     edge_count = 0
-
-    for key in graph.keys(order="workbook"):
-        sheet = _node_sheet(key, graph)
-        sheet_nodes[sheet] = sheet_nodes.get(sheet, 0) + 1
-        for dependency in graph.get_dependencies(key):
-            edge_count += 1
-            source_sheet = _node_sheet(dependency, graph)
-            sheet_edges[source_sheet] = sheet_edges.get(source_sheet, 0) + 1
+    for edge in quotient.edges:
+        edge_count += edge.edge_count
+        sheet_edges[edge.target] = sheet_edges.get(edge.target, 0) + edge.edge_count
 
     sheets = sorted(set(sheet_nodes) | set(sheet_edges))
     return {
         "node_count": len(graph),
         "edge_count": edge_count,
+        "stored_edge_count": graph.edge_count(),
+        "range_edge_count": graph.range_edge_count(),
         "sheets": {
             sheet: {
                 "node_count": sheet_nodes.get(sheet, 0),
@@ -84,6 +92,14 @@ def graphviz_layout_enabled(metrics: Mapping[str, Any]) -> bool:
         int(metrics["node_count"]) <= node_limit
         and int(metrics["edge_count"]) <= edge_limit
     )
+
+
+def cytoscape_structure_enabled(metrics: Mapping[str, Any]) -> bool:
+    """Return True when stored counts fit within browser rendering limits."""
+    node_limit = env_int("CYTOSCAPE_NODE_LIMIT", DEFAULT_CYTOSCAPE_NODE_LIMIT)
+    edge_limit = env_int("CYTOSCAPE_EDGE_LIMIT", DEFAULT_CYTOSCAPE_EDGE_LIMIT)
+    stored_edges = int(metrics.get("stored_edge_count", metrics["edge_count"]))
+    return int(metrics["node_count"]) <= node_limit and stored_edges <= edge_limit
 
 
 def _quote(value: str) -> str:
@@ -601,28 +617,67 @@ def build_cytoscape_structure_payload(
         )
         elements_nodes.append({"data": data})
 
-    seen_edges: set[tuple[str, str]] = set()
-    for key in graph.keys(order="workbook"):
-        for dependency in graph.get_dependencies(key):
-            if dependency not in graph_keys or key not in graph_keys:
-                continue
-            edge_key = (dependency, key)
-            if edge_key in seen_edges:
-                continue
-            seen_edges.add(edge_key)
-            guarded = graph.get_edge_guard(dependency, key) is not None
-            elements_edges.append(
-                {
-                    "data": {
-                        "id": f"edge::{dependency}->{key}",
-                        "source": dependency,
-                        "target": key,
-                        "type": "dependency",
-                        "label": "",
-                        "guarded": guarded,
-                    }
+    seen_direct_edges: set[tuple[str, str]] = set()
+    for from_key, dependency, attrs in graph.iter_direct_edges():
+        if dependency not in graph_keys or from_key not in graph_keys:
+            continue
+        edge_key = (dependency, from_key)
+        if edge_key in seen_direct_edges:
+            continue
+        seen_direct_edges.add(edge_key)
+        elements_edges.append(
+            {
+                "data": {
+                    "id": f"edge::{dependency}->{from_key}",
+                    "source": dependency,
+                    "target": from_key,
+                    "type": "dependency",
+                    "label": "",
+                    "guarded": attrs.guard is not None,
                 }
-            )
+            }
+        )
+
+    seen_range_nodes: set[str] = set()
+    seen_range_edges: set[tuple[str, str]] = set()
+    for from_key, range_key, attrs in graph.iter_range_edges():
+        if from_key not in graph_keys:
+            continue
+        range_text = str(range_key)
+        range_node_id = f"range::{range_text}"
+        if range_node_id not in seen_range_nodes:
+            seen_range_nodes.add(range_node_id)
+            member_count = len(graph.range_members(range_key))
+            range_sheet = range_key.sheet or _node_sheet(range_text, graph)
+            range_data: dict[str, Any] = {
+                "id": range_node_id,
+                "label": f"{range_text}\n({member_count} cells)",
+                "type": "range",
+                "sheet": range_sheet,
+                "range_key": range_text,
+                "member_count": member_count,
+            }
+            parent_cluster = cluster_node_id_by_sheet.get(range_sheet)
+            if parent_cluster is not None:
+                range_data["parent"] = parent_cluster
+            elements_nodes.append({"data": range_data})
+        edge_key = (range_node_id, from_key)
+        if edge_key in seen_range_edges:
+            continue
+        seen_range_edges.add(edge_key)
+        elements_edges.append(
+            {
+                "data": {
+                    "id": f"edge::{range_node_id}->{from_key}",
+                    "source": range_node_id,
+                    "target": from_key,
+                    "type": "range_dependency",
+                    "label": "",
+                    "guarded": attrs.guard is not None,
+                    "range_key": range_text,
+                }
+            }
+        )
 
     sheets = sorted(sheet_groups)
     return {
@@ -631,11 +686,87 @@ def build_cytoscape_structure_payload(
             "node_count": len(
                 [node for node in elements_nodes if node["data"]["type"] == "cell"]
             ),
+            "range_node_count": len(seen_range_nodes),
             "cluster_count": len(
                 [node for node in elements_nodes if node["data"]["type"] == "cluster"]
             ),
             "edge_count": len(elements_edges),
+            "stored_edge_count": graph.edge_count(),
+            "range_edge_count": graph.range_edge_count(),
             "sheets": sheets,
+            "target_count": len(targets),
+            "input_count": len(inputs),
+            "output_count": len(outputs),
+            "constant_count": len(constants),
+        },
+        "elements": {
+            "nodes": elements_nodes,
+            "edges": elements_edges,
+        },
+    }
+
+
+def build_cytoscape_sheet_quotient_payload(
+    graph: DependencyGraph,
+    *,
+    sheet_graph: SheetGraph | None = None,
+    target_keys: set[NodeKey] | None = None,
+    input_keys: set[NodeKey] | None = None,
+    output_keys: set[NodeKey] | None = None,
+    constant_keys: set[NodeKey] | None = None,
+) -> dict[str, Any]:
+    """Build a compact worksheet-level Cytoscape payload from ``SheetGraph``."""
+    quotient = (
+        sheet_graph
+        if sheet_graph is not None
+        else to_sheet_graph(cast(GraphReadView, graph), include_self_loops=True)
+    )
+    targets = set(target_keys or ())
+    inputs = set(input_keys or ())
+    outputs = set(output_keys or ())
+    constants = set(constant_keys or ())
+
+    elements_nodes: list[dict[str, Any]] = [
+        {
+            "data": {
+                "id": node.name,
+                "label": f"{node.name}\n({node.cell_count:,} cells)",
+                "type": "sheet",
+                "sheet": node.name,
+                "cell_count": node.cell_count,
+                "formula_count": node.formula_count,
+                "leaf_count": node.leaf_count,
+            }
+        }
+        for node in quotient.nodes
+    ]
+    elements_edges: list[dict[str, Any]] = [
+        {
+            "data": {
+                "id": f"sheet_edge::{edge.source}->{edge.target}",
+                "source": edge.source,
+                "target": edge.target,
+                "type": "sheet_dependency",
+                "label": str(edge.edge_count),
+                "edge_count": edge.edge_count,
+                "guarded_count": edge.guarded_count,
+                "guarded": edge.guarded_count > 0,
+            }
+        }
+        for edge in quotient.edges
+    ]
+
+    return {
+        "meta": {
+            "layout": "sheet_quotient",
+            "node_count": len(graph),
+            "sheet_node_count": len(elements_nodes),
+            "cluster_count": 0,
+            "edge_count": len(elements_edges),
+            "stored_edge_count": graph.edge_count(),
+            "range_edge_count": graph.range_edge_count(),
+            "logical_edge_count": sum(edge.edge_count for edge in quotient.edges),
+            "sheets": [node.name for node in quotient.nodes],
             "target_count": len(targets),
             "input_count": len(inputs),
             "output_count": len(outputs),
@@ -661,6 +792,15 @@ def build_structure_only_index_html(
     return build_cytoscape_explorer_html(
         json_filename=json_filename,
         layout_mode="structure_only",
+    )
+
+
+def build_sheet_quotient_index_html(
+    *, json_filename: str = DEFAULT_JSON_FILENAME
+) -> str:
+    return build_cytoscape_explorer_html(
+        json_filename=json_filename,
+        layout_mode="sheet_quotient",
     )
 
 
@@ -719,15 +859,24 @@ def write_dependency_graph_site(
     timer: StageTimer | None = None,
 ) -> dict[str, Any]:
     """Write Cytoscape JSON and HTML for a dependency graph."""
-    dot_text = build_dot_with_clusters(
-        graph,
-        clusters=clusters,
-        node_labels=node_labels,
-        rankdir=rankdir,
-    )
-    metrics = graph_topology_metrics(graph)
+    sheet_graph = to_sheet_graph(cast(GraphReadView, graph), include_self_loops=True)
+    metrics = graph_topology_metrics(graph, sheet_graph=sheet_graph)
     layout_enabled = graphviz_layout_enabled(metrics)
-    layout_mode: LayoutMode = "graphviz_preset" if layout_enabled else "structure_only"
+    if layout_enabled:
+        layout_mode: LayoutMode = "graphviz_preset"
+        dot_text = build_dot_with_clusters(
+            graph,
+            clusters=clusters,
+            node_labels=node_labels,
+            rankdir=rankdir,
+        )
+    else:
+        layout_mode = (
+            "structure_only"
+            if cytoscape_structure_enabled(metrics)
+            else "sheet_quotient"
+        )
+        dot_text = to_graphviz(sheet_graph, rankdir=rankdir)
 
     output_dir.mkdir(parents=True, exist_ok=True)
     dot_path = output_dir / DEFAULT_DOT_FILENAME
@@ -749,7 +898,7 @@ def write_dependency_graph_site(
         "constant_keys": constant_keys,
         "internal_binding_index": internal_binding_index,
     }
-    if layout_enabled:
+    if layout_mode == "graphviz_preset":
         layout_stage = (
             timer.stage("graphviz_layout") if timer is not None else nullcontext()
         )
@@ -761,13 +910,23 @@ def write_dependency_graph_site(
             **role_kwargs,
         )
         html = build_index_html(json_filename=json_filename)
-    else:
+    elif layout_mode == "structure_only":
         payload = build_cytoscape_structure_payload(
             graph,
             node_labels=node_labels,
             **role_kwargs,
         )
         html = build_structure_only_index_html(json_filename=json_filename)
+    else:
+        payload = build_cytoscape_sheet_quotient_payload(
+            graph,
+            sheet_graph=sheet_graph,
+            target_keys=target_keys,
+            input_keys=input_keys,
+            output_keys=output_keys,
+            constant_keys=constant_keys,
+        )
+        html = build_sheet_quotient_index_html(json_filename=json_filename)
 
     json_path = output_dir / json_filename
     html_path = output_dir / "index.html"

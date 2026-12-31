@@ -8,6 +8,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from excel_grapher.grapher import DEFAULT_MAX_EDGES
+
 from src.graph_dependency_audit import GraphAuditCase
 from src.internal_binding_coverage import InternalBindingValidationMode
 from src.pipeline_config import DistProjectMetadata, RunnableCellRule
@@ -71,6 +73,11 @@ GRAPH_AUDIT_CASES: tuple[GraphAuditCase, ...] = ()
 # Optional extra target bundles for ``scripts/regenerate_graph_cache.py``.
 # Each entry is ``(label, targets)``. The primary bundle always uses TARGETS.
 GRAPH_CACHE_TARGET_BUNDLES: tuple[tuple[str, tuple[str, ...]], ...] = ()
+
+# Optional stored-edge budget forwarded to ``create_dependency_graph(..., max_edges=...)``.
+# Defaults to ``DEFAULT_MAX_EDGES`` (5,000,000 compact stored edges). Set to ``None``
+# to disable the budget check.
+MAX_EDGES: int | None = DEFAULT_MAX_EDGES
 
 # Internal binding coverage validation for formula graph cells (see README.md).
 # off: disabled; warn: pipeline logs warnings; error: pipeline raises before export.
