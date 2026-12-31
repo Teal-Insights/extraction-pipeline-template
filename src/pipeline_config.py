@@ -8,6 +8,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import cast
 
+from excel_grapher.grapher import DEFAULT_MAX_EDGES
+
 from src.graph_dependency_audit import GraphAuditCase
 from src.internal_binding_coverage import InternalBindingValidationMode
 
@@ -86,6 +88,7 @@ class PipelineConfig:
     internal_binding_validation_mode: InternalBindingValidationMode = "warn"
     internal_binding_exempt_cells: frozenset[str] = frozenset()
     runnable_cell_rules: tuple[RunnableCellRule, ...] = ()
+    max_edges: int | None = DEFAULT_MAX_EDGES
 
     @property
     def package_root(self) -> Path:
@@ -212,6 +215,18 @@ def _load_blank_ranges(value: object) -> tuple[str, ...]:
     return tuple(ranges)
 
 
+def _load_max_edges(value: object) -> int | None:
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise TypeError(
+            f"MAX_EDGES must be a positive int or None; got {type(value).__name__}"
+        )
+    if value <= 0:
+        raise ValueError(f"MAX_EDGES must be positive or None; got {value!r}")
+    return value
+
+
 def load_pipeline_config(*, repo_root: Path | None = None) -> PipelineConfig:
     """Load workbook-specific settings from the repository ``workbook_config`` module."""
     root = repo_root or _REPO_ROOT
@@ -265,6 +280,7 @@ def load_pipeline_config(*, repo_root: Path | None = None) -> PipelineConfig:
     runnable_cell_rules = _load_runnable_cell_rules(
         getattr(user_config, "RUNNABLE_CELL_RULES", ())
     )
+    max_edges = _load_max_edges(getattr(user_config, "MAX_EDGES", DEFAULT_MAX_EDGES))
 
     if not isinstance(dist_metadata, DistProjectMetadata):
         raise TypeError("workbook_config.DIST_METADATA must be a DistProjectMetadata")
@@ -289,6 +305,7 @@ def load_pipeline_config(*, repo_root: Path | None = None) -> PipelineConfig:
         internal_binding_validation_mode=internal_binding_validation_mode,
         internal_binding_exempt_cells=internal_binding_exempt_cells,
         runnable_cell_rules=runnable_cell_rules,
+        max_edges=max_edges,
     )
 
 

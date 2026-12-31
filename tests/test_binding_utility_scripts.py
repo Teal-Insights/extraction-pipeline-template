@@ -799,22 +799,23 @@ def test_binding_guidance_documents_constant_direction() -> None:
         )
 
 
-def test_excel_grapher_floor_is_24_0_0() -> None:
-    """Lockfile and pyproject must agree on excel-grapher[fast]>=24.0.0.
+def test_excel_grapher_floor_is_25_11_2() -> None:
+    """Lockfile and pyproject must agree on excel-grapher[fast]>=25.11.2.
 
-    24.0.0 ships the clustered force layout; ``fast`` brings the numpy it needs.
+    25.11.2 stores static range references as compact range edges and budgets
+    ``max_edges`` against stored edges.
     """
     root = Path(__file__).resolve().parents[1]
     pyproject = (root / "pyproject.toml").read_text(encoding="utf-8")
     lockfile = (root / "uv.lock").read_text(encoding="utf-8")
     installed = tuple(int(part) for part in version("excel-grapher").split(".")[:3])
 
-    assert "excel-grapher[fast]>=24.0.0" in pyproject
+    assert "excel-grapher[fast]>=25.11.2" in pyproject
     assert (
-        '{ name = "excel-grapher", extras = ["fast"], specifier = ">=24.0.0" }'
+        '{ name = "excel-grapher", extras = ["fast"], specifier = ">=25.11.2" }'
         in lockfile
     )
-    assert installed >= (24, 0, 0)
+    assert installed >= (25, 11, 2)
 
 
 def test_binding_resolution_audit_uses_public_apply_series_excludes() -> None:
@@ -1360,3 +1361,32 @@ def test_binding_resolution_audit_cli_exits_nonzero_on_errors(
 
     _prepare_sparse_years_audit_fixture(tmp_path, monkeypatch, patch_audit_cli=True)
     assert audit_main(["--direction", "internal"]) == 1
+
+
+def test_regenerate_graph_cache_forwards_max_edges(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import scripts.regenerate_graph_cache as regen_mod
+
+    workbook_path = tmp_path / "workbook.xlsx"
+    write_synthetic_workbook(workbook_path)
+    config = replace(
+        synthetic_pipeline_config(workbook_path=workbook_path),
+        max_edges=123_456,
+    )
+    cache_dir = tmp_path / "dependency-graph"
+    _monkeypatch_temp_graph_cache(monkeypatch, cache_dir=cache_dir, config=config)
+
+    captured: list[int | None] = []
+    real_get_or_build = regen_mod.get_or_build_dependency_graph
+
+    def tracking_get_or_build(*args: Any, **kwargs: Any) -> Any:
+        captured.append(kwargs.get("max_edges"))
+        return real_get_or_build(*args, **kwargs)
+
+    monkeypatch.setattr(
+        regen_mod, "get_or_build_dependency_graph", tracking_get_or_build
+    )
+    regenerate_graph_cache(force=True)
+    assert captured == [123_456]

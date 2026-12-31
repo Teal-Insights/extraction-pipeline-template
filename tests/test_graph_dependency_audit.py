@@ -210,6 +210,42 @@ def test_discover_audit_case_candidates_excludes_fan_out_above_limit() -> None:
     assert [case.parent_key for case in candidates] == ["Small!A1"]
 
 
+def test_discover_audit_case_candidates_avoids_get_dependencies_for_compact_ranges(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    graph = DependencyGraph()
+    graph.add_node(_formula_node("Wide", "A", 1, "=SUM(Data!A1:A5)"))
+    graph.add_node(_formula_node("Small", "A", 1, "=B1"))
+    graph.add_node(_leaf_node("Small", "B", 1))
+    for row in range(1, 6):
+        graph.add_node(_leaf_node("Data", "A", row, row))
+    graph.add_range_edge("Wide!A1", "Data!A1:A5")
+    graph.add_edge("Small!A1", "Small!B1")
+
+    def _forbid_get_dependencies(*_args: object, **_kwargs: object) -> object:
+        raise AssertionError("get_dependencies must not be called")
+
+    monkeypatch.setattr(graph, "get_dependencies", _forbid_get_dependencies)
+
+    candidates = discover_audit_case_candidates(graph, max_children=2)
+    assert [case.parent_key for case in candidates] == ["Small!A1"]
+
+
+def test_discover_audit_case_candidates_handles_overlapping_direct_and_range_edges() -> (
+    None
+):
+    graph = DependencyGraph()
+    graph.add_node(_formula_node("Overlap", "A", 1, "=SUM(Data!A1:A2)+Data!A1"))
+    for row in range(1, 3):
+        graph.add_node(_leaf_node("Data", "A", row, row))
+    graph.add_range_edge("Overlap!A1", "Data!A1:A2")
+    graph.add_edge("Overlap!A1", "Data!A1")
+
+    # direct(1) + range(2) = 3 > 2, but deduplicated union has only 2 cells.
+    candidates = discover_audit_case_candidates(graph, max_children=2)
+    assert [case.parent_key for case in candidates] == ["Overlap!A1"]
+
+
 def test_select_audit_cases_auto_discovers_when_declaration_empty() -> None:
     graph = _sample_graph()
     selected = select_audit_cases(graph, (), case_count=1, seed=0)

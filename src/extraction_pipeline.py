@@ -167,17 +167,18 @@ class StageCacheMissingError(StageManifestError):
 
 
 def count_provenance_edges(graph: DependencyGraph) -> int:
-    """Count dependency edges that carry extraction provenance metadata."""
-    count = 0
-    for key in graph:
-        for dependency in graph.get_dependencies(key):
-            if graph.get_edge_attrs(key, dependency).provenance is not None:
-                count += 1
-    return count
+    """Count stored dependency edges that carry extraction provenance metadata."""
+    direct = sum(
+        1 for _, _, attrs in graph.iter_direct_edges() if attrs.provenance is not None
+    )
+    ranged = sum(
+        1 for _, _, attrs in graph.iter_range_edges() if attrs.provenance is not None
+    )
+    return direct + ranged
 
 
 def _graph_edge_count(graph: DependencyGraph) -> int:
-    return sum(len(graph.get_dependencies(key)) for key in graph)
+    return graph.edge_count()
 
 
 def _best_effort_leaf_classification(
@@ -474,6 +475,7 @@ def build_dependency_graph(
             load_values=True,
             capture_dependency_provenance=True,
             blank_ranges=config.blank_ranges,
+            max_edges=config.max_edges,
             no_cache=no_cache,
             force_rebuild=force_rebuild,
         )
